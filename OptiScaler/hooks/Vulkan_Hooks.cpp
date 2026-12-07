@@ -692,11 +692,37 @@ static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAll
     o_vkDestroyDevice(device, pAllocator);
 }
 
+// [xrdiag] Diagnostic only: dump the pNext chain of OpenXR device creation
+static void DumpDeviceCreateChain(const char* stage, const VkDeviceCreateInfo* ci)
+{
+    LOG_DEBUG("[xrdiag] {}: extCount={} pEnabledFeatures={:X}", stage, ci->enabledExtensionCount,
+              (UINT64) ci->pEnabledFeatures);
+    int n = 0;
+    for (auto* p = static_cast<const VkBaseInStructure*>(ci->pNext); p != nullptr && n < 64; p = p->pNext, ++n)
+        LOG_DEBUG("[xrdiag]   [{}] {:X} sType={} (0x{:X}) next={:X}", n, (UINT64) p, (int) p->sType,
+                  (UINT) p->sType, (UINT64) p->pNext);
+    if (n == 64)
+        LOG_WARN("[xrdiag]   chain longer than 64 entries, possible loop");
+}
+
 VALIDATE_HOOK(hkvkCreateDevice, PFN_vkCreateDevice)
 static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo* pCreateInfo,
                                  const VkAllocationCallbacks* pAllocator, VkDevice* pDevice)
 {
     LOG_FUNC();
+
+    auto xrdiagCaller = Util::WhoIsTheCaller(_ReturnAddress());
+    to_lower_in_place(xrdiagCaller);
+    const bool fromWineOpenXR = xrdiagCaller == "wineopenxr.dll";
+    char xrdiagEnv[8] {};
+    const bool skipFeaturesForXR =
+        fromWineOpenXR && GetEnvironmentVariableA("OPTI_XR_SKIP_FEATURES", xrdiagEnv, sizeof(xrdiagEnv)) > 0 &&
+        xrdiagEnv[0] == '1';
+    if (fromWineOpenXR)
+    {
+        LOG_INFO("[xrdiag] vkCreateDevice from wineopenxr.dll, skipFeatures={}", skipFeaturesForXR);
+        DumpDeviceCreateChain("entry", pCreateInfo);
+    }
 
     VkDeviceCreateInfo localCreateInfo {};
     memcpy(&localCreateInfo, pCreateInfo, sizeof(VkDeviceCreateInfo));
@@ -757,7 +783,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
         VulkanDeviceFeatureState deviceFeatures(&localCreateInfo, getPhysicalDeviceFeatures2);
         VulkanDeviceFeatureState* featureState = nullptr;
         if (!State::Instance().vulkanSkipHooks && !State::Instance().creatingD3DDevice &&
-            getPhysicalDeviceFeatures2 != nullptr)
+            getPhysicalDeviceFeatures2 != nullptr && !skipFeaturesForXR)
             featureState = &deviceFeatures;
 
         VulkanSpoofing::hkvkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice, featureState,
@@ -765,7 +791,13 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
 
         timelineSemaphoresEnabled = TimelineSemaphoresEnabled(&localCreateInfo);
 
+        if (fromWineOpenXR)
+            DumpDeviceCreateChain("before o_vkCreateDevice", &localCreateInfo);
+
         result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
+
+        if (fromWineOpenXR)
+            LOG_INFO("[xrdiag] o_vkCreateDevice result {}", (int) result);
     }
 
     if (result == VK_SUCCESS && !State::Instance().creatingD3DDevice &&
