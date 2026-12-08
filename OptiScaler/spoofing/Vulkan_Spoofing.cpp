@@ -121,10 +121,13 @@ static bool IsFeatureSupported(PFN_vkGetPhysicalDeviceFeatures2 getFeatures2, Vk
     return GetSupportedFeatureStruct(getFeatures2, physicalDevice, feature).*member == VK_TRUE;
 }
 
+// A change to a struct OptiScaler doesn't own, undone after vkCreateDevice
 struct ModifiedFeature
 {
     VkBool32* value = nullptr;
     VkBool32 original = VK_FALSE;
+    VkBaseOutStructure** next = nullptr; // A pNext pointer instead of a feature value
+    VkBaseOutStructure* originalNext = nullptr;
 };
 
 static void EnableFeatureValue(std::vector<ModifiedFeature>& modifiedFeatures, VkBool32& enabled, VkBool32 supported,
@@ -149,6 +152,10 @@ static void EnableExistingFeature(std::vector<ModifiedFeature>& modifiedFeatures
     EnableFeatureValue(modifiedFeatures, features->*member, supported, features != &ownedFeature);
 }
 
+// wineopenxr has the OpenXR runtime create the device by putting this struct at the head of pNext,
+// Proton's and wine-tkg's winevulkan only look for it there (VK_STRUCTURE_TYPE_CREATE_INFO_WINE_DEVICE_CALLBACK)
+static constexpr auto WineDeviceCallbackSType = static_cast<VkStructureType>(2125312001);
+
 template <typename T>
 static void EnableSupportedFeature(VkDeviceCreateInfo* pCreateInfo, std::vector<ModifiedFeature>& modifiedFeatures,
                                    T& feature, VkBool32 T::* member, VkBool32 supported)
@@ -159,8 +166,21 @@ static void EnableSupportedFeature(VkDeviceCreateInfo* pCreateInfo, std::vector<
     auto* existingFeature = const_cast<T*>(FindFeatureStruct<T>(pCreateInfo->pNext, feature.sType));
     if (existingFeature == nullptr)
     {
-        feature.pNext = const_cast<void*>(pCreateInfo->pNext);
-        pCreateInfo->pNext = &feature;
+        auto* head = static_cast<VkBaseOutStructure*>(const_cast<void*>(pCreateInfo->pNext));
+
+        if (head != nullptr && head->sType == WineDeviceCallbackSType)
+        {
+            // Keep Wine's struct first
+            modifiedFeatures.push_back({ .next = &head->pNext, .originalNext = head->pNext });
+            feature.pNext = head->pNext;
+            head->pNext = reinterpret_cast<VkBaseOutStructure*>(&feature);
+        }
+        else
+        {
+            feature.pNext = const_cast<void*>(pCreateInfo->pNext);
+            pCreateInfo->pNext = &feature;
+        }
+
         existingFeature = &feature;
     }
 
@@ -576,7 +596,12 @@ struct VulkanDeviceFeatureState::Impl
     {
         for (auto modifiedFeature = modifiedFeatures.rbegin(); modifiedFeature != modifiedFeatures.rend();
              ++modifiedFeature)
-            *modifiedFeature->value = modifiedFeature->original;
+        {
+            if (modifiedFeature->next != nullptr)
+                *modifiedFeature->next = modifiedFeature->originalNext;
+            else
+                *modifiedFeature->value = modifiedFeature->original;
+        }
     }
 
     void CopyOwnedFeatureChain()
