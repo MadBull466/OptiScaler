@@ -705,6 +705,10 @@ static void DumpDeviceCreateChain(const char* stage, const VkDeviceCreateInfo* c
         LOG_WARN("[xrdiag]   chain longer than 64 entries, possible loop");
 }
 
+// [xrdiag2] defined in Vulkan_Spoofing.cpp
+extern thread_local bool g_xrDiagActive;
+extern thread_local std::string g_xrDiagAllow;
+
 VALIDATE_HOOK(hkvkCreateDevice, PFN_vkCreateDevice)
 static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo* pCreateInfo,
                                  const VkAllocationCallbacks* pAllocator, VkDevice* pDevice)
@@ -722,6 +726,31 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     {
         LOG_INFO("[xrdiag] vkCreateDevice from wineopenxr.dll, skipFeatures={}", skipFeaturesForXR);
         DumpDeviceCreateChain("entry", pCreateInfo);
+    }
+
+    // [xrdiag2] OPTI_XR_DIAG allow-list, only for the wineopenxr.dll call
+    char xrdiagAllow[128] {};
+    const bool xrdiag2Active =
+        fromWineOpenXR && GetEnvironmentVariableA("OPTI_XR_DIAG", xrdiagAllow, sizeof(xrdiagAllow)) > 0;
+
+    struct XrDiagScope
+    {
+        bool active;
+        ~XrDiagScope()
+        {
+            if (active)
+            {
+                g_xrDiagActive = false;
+                g_xrDiagAllow.clear();
+            }
+        }
+    } xrdiagScope { xrdiag2Active };
+
+    if (xrdiag2Active)
+    {
+        g_xrDiagAllow = xrdiagAllow;
+        g_xrDiagActive = true;
+        LOG_INFO("[xrdiag2] OPTI_XR_DIAG={}", g_xrDiagAllow);
     }
 
     VkDeviceCreateInfo localCreateInfo {};

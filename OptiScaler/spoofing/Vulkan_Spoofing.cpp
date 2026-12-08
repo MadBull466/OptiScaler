@@ -15,6 +15,19 @@
 
 static std::map<std::string, bool> vkInstanceExtensions;
 
+// [xrdiag2] Per-call allow-list for OpenXR device creation, set by hkvkCreateDevice
+thread_local bool g_xrDiagActive = false;
+thread_local std::string g_xrDiagAllow;
+
+static bool XrDiagAllows(const char* token)
+{
+    if (!g_xrDiagActive)
+        return true;
+
+    const std::string list = "," + g_xrDiagAllow + ",";
+    return list.find(std::string(",") + token + ",") != std::string::npos;
+}
+
 typedef struct VkDummyProps
 {
     VkStructureType sType;
@@ -900,10 +913,19 @@ struct VulkanDeviceFeatureState::Impl
             return;
 
         CopyOwnedFeatureChain();
-        EnableCoreFeatures(physicalDevice);
-        EnableVulkan12Features(physicalDevice);
-        EnableVulkan13Features(physicalDevice);
-        EnableVulkan14Features(physicalDevice);
+
+        if (XrDiagAllows("core"))
+        {
+            EnableCoreFeatures(physicalDevice);
+            EnableVulkan12Features(physicalDevice);
+            EnableVulkan13Features(physicalDevice);
+            EnableVulkan14Features(physicalDevice);
+        }
+        else
+        {
+            LOG_INFO("[xrdiag2] skipping core feature structs (not in OPTI_XR_DIAG)");
+        }
+
         EnableExtensionFeatures(physicalDevice);
     }
 };
@@ -1202,8 +1224,20 @@ VkResult VulkanSpoofing::hkvkCreateDevice(VkPhysicalDevice physicalDevice, VkDev
             VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME,
         };
 
-        for (const auto* extension : ffxFeatureExtensions)
-            addExtension(extension);
+        // [xrdiag2] same order as ffxFeatureExtensions
+        static constexpr const char* ffxFeatureTokens[] = { "dbuf", "fp8", "coop", "coop2", "deriv" };
+        static_assert(std::size(ffxFeatureTokens) == std::size(ffxFeatureExtensions));
+
+        for (size_t i = 0; i < std::size(ffxFeatureExtensions); ++i)
+        {
+            if (!XrDiagAllows(ffxFeatureTokens[i]))
+            {
+                LOG_INFO("[xrdiag2] skipping {} (not in OPTI_XR_DIAG)", ffxFeatureExtensions[i]);
+                continue;
+            }
+
+            addExtension(ffxFeatureExtensions[i]);
+        }
 
         if (effectiveApiVersion < VK_API_VERSION_1_2)
         {
