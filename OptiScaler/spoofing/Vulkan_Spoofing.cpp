@@ -172,8 +172,22 @@ static void EnableSupportedFeature(VkDeviceCreateInfo* pCreateInfo, std::vector<
     auto* existingFeature = const_cast<T*>(FindFeatureStruct<T>(pCreateInfo->pNext, feature.sType));
     if (existingFeature == nullptr)
     {
-        feature.pNext = const_cast<void*>(pCreateInfo->pNext);
-        pCreateInfo->pNext = &feature;
+        // [xrdiag3] Wine/Proton's winevulkan only looks for its private create-info callback
+        // (0x7EADxxxx, e.g. the OpenXR device callback) at the head of pNext, keep it there
+        auto* head = static_cast<VkBaseOutStructure*>(const_cast<void*>(pCreateInfo->pNext));
+        if (head != nullptr && (static_cast<uint32_t>(head->sType) >> 16) == 0x7EADu)
+        {
+            LOG_DEBUG("[xrdiag3] inserting sType {} after Wine struct {}", static_cast<int>(feature.sType),
+                      static_cast<int>(head->sType));
+            feature.pNext = head->pNext;
+            head->pNext = reinterpret_cast<VkBaseOutStructure*>(&feature);
+        }
+        else
+        {
+            feature.pNext = const_cast<void*>(pCreateInfo->pNext);
+            pCreateInfo->pNext = &feature;
+        }
+
         existingFeature = &feature;
     }
 
